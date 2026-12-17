@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "py-search-engine"
+version = "1.0.0"
+description = "BM25 and TF-IDF full-text search engine with positional phrase and fuzzy matching"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Valentinus Marvel" }]
+
+[project.scripts]
+py-search-engine = "search_engine.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
