@@ -90,3 +90,20 @@ class TestSearchCliAndHardening(unittest.TestCase):
         engine.add_document(2, "python engine", metadata={})
         hits = engine.search("python", filter_metadata={"owner": None})
         self.assertEqual([h.doc_id for h in hits], [1])
+
+    def test_load_index_rejects_malformed_document_records_with_value_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for name, payload in (
+                ("unhashable.json", '{"total_tokens": 1, "documents": {"1": {"doc_id": [1], "title": "a", "text": "b", "length": 1}}, "index": {}}'),
+                ("missing_text.json", '{"total_tokens": 1, "documents": {"1": {"doc_id": 1, "title": "a", "length": 1}}, "index": {}}'),
+                ("bad_meta.json", '{"total_tokens": 1, "documents": {"1": {"doc_id": 1, "title": "a", "text": "b", "length": 1, "metadata": []}}, "index": {}}'),
+            ):
+                bad = Path(tmpdir) / name
+                bad.write_text(payload, encoding="utf-8")
+                with self.subTest(case=name):
+                    with self.assertRaises(ValueError):
+                        load_index(str(bad))
+            legacy = Path(tmpdir) / "legacy_dashes.json"
+            legacy.write_text('{"total_tokens": 1, "documents": {"--5": {"title": "a", "text": "b", "length": 1}}, "index": {}}', encoding="utf-8")
+            loaded = load_index(str(legacy))
+            self.assertIn("--5", loaded.documents)

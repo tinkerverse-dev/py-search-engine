@@ -85,28 +85,51 @@ def load_index(filepath: str) -> InvertedIndex:
             raise ValueError(f"Invalid document record for {doc_id_str!r}")
         if "doc_id" in d:
             doc_id = d["doc_id"]
+            if isinstance(doc_id, bool) or not isinstance(doc_id, (int, str)):
+                raise ValueError(f"Invalid doc_id type for {doc_id_str!r}: {type(doc_id).__name__}")
         else:
-            doc_id = int(doc_id_str) if doc_id_str.lstrip("-").isdigit() else doc_id_str
+            try:
+                doc_id = int(doc_id_str)
+            except ValueError:
+                doc_id = doc_id_str
+        for req_key in ("title", "text", "length"):
+            if req_key not in d:
+                raise ValueError(f"Document record {doc_id_str!r} missing required field {req_key!r}")
+        meta_raw = d.get("metadata", {})
+        if not isinstance(meta_raw, dict):
+            raise ValueError(f"Document metadata for {doc_id_str!r} must be a JSON object")
         index.documents[doc_id] = DocumentMeta(
             doc_id=doc_id,
             title=str(d["title"]),
             text=str(d["text"]),
             length=int(d["length"]),
-            metadata=dict(d.get("metadata", {})),
+            metadata=dict(meta_raw),
         )
 
     for term, postings_list in postings_raw.items():
         if not isinstance(postings_list, list):
             raise ValueError(f"Postings for term {term!r} must be a list")
-        index.index[term] = [
-            Posting(
-                doc_id=p["doc_id"],
-                term_frequency=int(p["term_frequency"]),
-                positions=[int(pos) for pos in p["positions"]],
-                title_frequency=int(p.get("title_frequency", 0)),
-                text_frequency=int(p.get("text_frequency", p["term_frequency"])),
+        parsed_postings = []
+        for p in postings_list:
+            if not isinstance(p, dict):
+                raise ValueError(f"Invalid posting entry for term {term!r}")
+            for req_key in ("doc_id", "term_frequency", "positions"):
+                if req_key not in p:
+                    raise ValueError(f"Posting for term {term!r} missing required field {req_key!r}")
+            p_doc_id = p["doc_id"]
+            if isinstance(p_doc_id, bool) or not isinstance(p_doc_id, (int, str)):
+                raise ValueError(f"Invalid posting doc_id for term {term!r}")
+            if not isinstance(p["positions"], list):
+                raise ValueError(f"Posting positions for term {term!r} must be a list")
+            parsed_postings.append(
+                Posting(
+                    doc_id=p_doc_id,
+                    term_frequency=int(p["term_frequency"]),
+                    positions=[int(pos) for pos in p["positions"]],
+                    title_frequency=int(p.get("title_frequency", 0)),
+                    text_frequency=int(p.get("text_frequency", p["term_frequency"])),
+                )
             )
-            for p in postings_list
-        ]
+        index.index[term] = parsed_postings
 
     return index
