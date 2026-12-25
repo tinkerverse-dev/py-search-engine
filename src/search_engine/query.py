@@ -5,9 +5,11 @@ fuzzy search (Levenshtein distance), metadata filtering, exact phrase search,
 and contextual snippet highlighting.
 """
 
+from __future__ import annotations
+
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Hashable, List, Optional, Set, Tuple
 from .index import InvertedIndex
 from .ranking import score_bm25, score_tfidf
 from .tokenizer import tokenize, tokenize_with_positions
@@ -37,11 +39,11 @@ def levenshtein_distance(s1: str, s2: str) -> int:
 
 @dataclass
 class SearchResult:
-    doc_id: int
+    doc_id: Hashable
     score: float
     title: str
     snippet: str
-    metadata: Dict
+    metadata: Dict[str, Any]
 
 
 class SearchEngine:
@@ -50,14 +52,14 @@ class SearchEngine:
 
     def add_document(
         self,
-        doc_id: int,
+        doc_id: Hashable,
         text: str,
         title: str = "",
-        metadata: Optional[Dict] = None,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.index.add_document(doc_id, text, title=title, metadata=metadata)
 
-    def remove_document(self, doc_id: int) -> bool:
+    def remove_document(self, doc_id: Hashable) -> bool:
         return self.index.remove_document(doc_id)
 
     def search(
@@ -67,7 +69,7 @@ class SearchEngine:
         model: str = "bm25",
         fuzzy: bool = False,
         max_edits: int = 1,
-        filter_metadata: Optional[Dict] = None,
+        filter_metadata: Optional[Dict[str, Any]] = None,
         field_weights: Optional[Dict[str, float]] = None,
         highlight: bool = False,
         highlight_tags: Tuple[str, str] = ("<mark>", "</mark>"),
@@ -76,54 +78,58 @@ class SearchEngine:
         Ranked free-text search using BM25 or TF-IDF,
         with optional fuzzy matching, metadata filtering, and field boosting.
         """
+        if top_k <= 0:
+            return []
+        if max_edits < 0:
+            raise ValueError("max_edits must be non-negative")
+
+        model_key = model.lower()
+        if model_key not in ("bm25", "tfidf"):
+            raise ValueError(f"Unsupported ranking model: {model!r}")
+
         raw_terms = tokenize(query, remove_stopwords=True, stem=True)
         if not raw_terms:
             return []
 
-        expanded_terms: List[str] = []
-        term_penalties: Dict[str, float] = {}
-
+        weighted_terms: List[Tuple[str, float]] = []
         if fuzzy:
-            vocab = list(self.index.vocabulary())
+            vocab = sorted(self.index.vocabulary())
+            vocab_set = set(vocab)
             for term in raw_terms:
-                if term in vocab:
-                    expanded_terms.append(term)
-                    term_penalties[term] = 1.0
+                if term in vocab_set:
+                    weighted_terms.append((term, 1.0))
                 else:
-                    best_match = None
+                    best_match: Optional[str] = None
                     best_dist = max_edits + 1
-                    for v in vocab:
-                        dist = levenshtein_distance(term, v)
+                    for candidate in vocab:
+                        if abs(len(candidate) - len(term)) > max_edits:
+                            continue
+                        dist = levenshtein_distance(term, candidate)
                         if dist <= max_edits and dist < best_dist:
                             best_dist = dist
-                            best_match = v
+                            best_match = candidate
 
-                    if best_match:
-                        expanded_terms.append(best_match)
-                        term_penalties[best_match] = 1.0 / (1.0 + best_dist)
+                    if best_match is not None:
+                        weighted_terms.append((best_match, 1.0 / (1.0 + best_dist)))
                     else:
-                        expanded_terms.append(term)
-                        term_penalties[term] = 1.0
+                        weighted_terms.append((term, 1.0))
         else:
-            expanded_terms = raw_terms
-            term_penalties = {t: 1.0 for t in raw_terms}
+            weighted_terms = [(t, 1.0) for t in raw_terms]
 
-        if model.lower() == "tfidf":
-            raw_scores = score_tfidf(self.index, expanded_terms, field_weights=field_weights)
-        else:
-            raw_scores = score_bm25(self.index, expanded_terms, field_weights=field_weights)
-
-        # Apply fuzzy distance penalties if any
-        if fuzzy:
-            for doc_id in list(raw_scores.keys()):
-                # Average penalty across matching terms
-                raw_scores[doc_id] *= min(term_penalties.values()) if term_penalties else 1.0
+        scorer = score_tfidf if model_key == "tfidf" else score_bm25
+        raw_scores: Dict[Hashable, float] = {}
+        for term, penalty in weighted_terms:
+            term_scores = scorer(self.index, [term], field_weights=field_weights)
+            for doc_id, term_score in term_scores.items():
+                raw_scores[doc_id] = raw_scores.get(doc_id, 0.0) + (term_score * penalty)
 
         if not raw_scores:
             return []
 
+        expanded_terms = [t for t, _ in weighted_terms]
+
         # Filter by metadata if specified
-        filtered_scores = {}
+        filtered_scores: Dict[Hashable, float] = {}
         for doc_id, score in raw_scores.items():
             doc_meta = self.index.get_document(doc_id)
             if not doc_meta:
@@ -132,7 +138,7 @@ class SearchEngine:
             if filter_metadata:
                 match = True
                 for k, v in filter_metadata.items():
-                    if doc_meta.metadata.get(k) != v:
+                    if k not in doc_meta.metadata or doc_meta.metadata[k] != v:
                         match = False
                         break
                 if not match:
@@ -143,7 +149,10 @@ class SearchEngine:
         if not filtered_scores:
             return []
 
-        sorted_docs = sorted(filtered_scores.items(), key=lambda item: item[1], reverse=True)[:top_k]
+        sorted_docs = sorted(
+            filtered_scores.items(),
+            key=lambda item: (-item[1], str(item[0])),
+        )[:top_k]
 
         results = []
         for doc_id, score in sorted_docs:
@@ -169,7 +178,7 @@ class SearchEngine:
 
         return results
 
-    def search_boolean(self, boolean_query: str) -> Set[int]:
+    def search_boolean(self, boolean_query: str) -> Set[Hashable]:
         """
         Evaluates boolean expressions with AND, OR, and NOT keywords.
         """
@@ -178,7 +187,7 @@ class SearchEngine:
             return set()
 
         all_doc_ids = set(self.index.documents.keys())
-        current_set: Optional[Set[int]] = None
+        current_set: Optional[Set[Hashable]] = None
         current_op = "OR"
 
         i = 0
@@ -215,7 +224,7 @@ class SearchEngine:
 
         return current_set if current_set is not None else set()
 
-    def search_phrase(self, phrase: str) -> List[int]:
+    def search_phrase(self, phrase: str) -> List[Hashable]:
         """
         Exact phrase search: words must occur adjacently in sequence.
         """
@@ -232,7 +241,7 @@ class SearchEngine:
         if not first_postings:
             return []
 
-        matching_docs = []
+        matching_docs: List[Hashable] = []
 
         for p1 in first_postings:
             doc_id = p1.doc_id
@@ -284,8 +293,12 @@ class SearchEngine:
 
         if highlight and query_terms:
             open_tag, close_tag = highlight_tags
-            pattern = re.compile(r"\b(" + "|".join(re.escape(t) for t in query_terms) + r"\w*)\b", re.IGNORECASE)
-            snippet = pattern.sub(f"{open_tag}\\1{close_tag}", snippet)
+            unique_terms = sorted(set(query_terms), key=len, reverse=True)
+            pattern = re.compile(
+                r"\b(" + "|".join(re.escape(t) for t in unique_terms) + r"\w*)\b",
+                re.IGNORECASE,
+            )
+            snippet = pattern.sub(lambda m: f"{open_tag}{m.group(0)}{close_tag}", snippet)
 
         prefix = "..." if start > 0 else ""
         suffix = "..." if end < len(text) else ""

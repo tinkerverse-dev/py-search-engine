@@ -3,9 +3,21 @@ Relevance Scoring Models: TF-IDF and Okapi BM25 with Field Weighting.
 Calculates statistical match scores between query terms and indexed documents.
 """
 
+from __future__ import annotations
+
 import math
-from typing import Dict, List, Optional
+from typing import Dict, Hashable, List, Optional
 from .index import InvertedIndex
+
+
+def _validate_field_weights(field_weights: Optional[Dict[str, float]]) -> tuple[float, float]:
+    if not field_weights:
+        return 1.0, 1.0
+    w_title = float(field_weights.get("title", 1.0))
+    w_text = float(field_weights.get("text", 1.0))
+    if not (math.isfinite(w_title) and math.isfinite(w_text)) or w_title < 0.0 or w_text < 0.0:
+        raise ValueError("field_weights values must be finite and non-negative")
+    return w_title, w_text
 
 
 def score_bm25(
@@ -14,20 +26,24 @@ def score_bm25(
     k1: float = 1.5,
     b: float = 0.75,
     field_weights: Optional[Dict[str, float]] = None,
-) -> Dict[int, float]:
+) -> Dict[Hashable, float]:
     """
     Computes Okapi BM25 relevance scores for all matching documents,
     with optional field boosting (e.g. title vs text).
     """
-    scores: Dict[int, float] = {}
+    if not math.isfinite(k1) or k1 < 0.0:
+        raise ValueError("k1 must be finite and non-negative")
+    if not math.isfinite(b) or not (0.0 <= b <= 1.0):
+        raise ValueError("b must be finite and within [0.0, 1.0]")
+
+    scores: Dict[Hashable, float] = {}
     total_docs = index.doc_count
     avg_len = index.avg_doc_length
 
     if total_docs == 0 or avg_len == 0.0:
         return scores
 
-    w_title = field_weights.get("title", 1.0) if field_weights else 1.0
-    w_text = field_weights.get("text", 1.0) if field_weights else 1.0
+    w_title, w_text = _validate_field_weights(field_weights)
 
     for term in query_terms:
         postings = index.get_postings(term)
@@ -35,7 +51,7 @@ def score_bm25(
         if df == 0:
             continue
 
-        # Standard Robertson-Spärck Jones IDF with smoothing
+        # Standard Robertson-Sparck Jones IDF with smoothing
         idf = math.log(((total_docs - df + 0.5) / (df + 0.5)) + 1.0)
 
         for p in postings:
@@ -66,19 +82,18 @@ def score_tfidf(
     index: InvertedIndex,
     query_terms: List[str],
     field_weights: Optional[Dict[str, float]] = None,
-) -> Dict[int, float]:
+) -> Dict[Hashable, float]:
     """
     Computes standard Vector Space TF-IDF scores for matching documents,
     with optional field boosting.
     """
-    scores: Dict[int, float] = {}
+    scores: Dict[Hashable, float] = {}
     total_docs = index.doc_count
 
     if total_docs == 0:
         return scores
 
-    w_title = field_weights.get("title", 1.0) if field_weights else 1.0
-    w_text = field_weights.get("text", 1.0) if field_weights else 1.0
+    w_title, w_text = _validate_field_weights(field_weights)
 
     for term in query_terms:
         postings = index.get_postings(term)
@@ -97,6 +112,9 @@ def score_tfidf(
                 tf_val = ((p.title_frequency * w_title) + (p.text_frequency * w_text)) / doc.length
             else:
                 tf_val = p.term_frequency / doc.length
+
+            if tf_val <= 0.0:
+                continue
 
             scores[p.doc_id] = scores.get(p.doc_id, 0.0) + (tf_val * idf)
 
