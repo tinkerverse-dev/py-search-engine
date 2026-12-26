@@ -1,5 +1,8 @@
 # py-search-engine
 
+[![CI](https://github.com/tinkerverse-dev/py-search-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/tinkerverse-dev/py-search-engine/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A full-text search engine implemented in pure Python using only the standard library.
 
 Documents pass through normalization, optional stopword removal, suffix stemming, and positional indexing into an in-memory inverted index. Queries support Okapi BM25 and vector-space TF-IDF scoring, title/body field boosting, boolean expressions (`AND`, `OR`, `NOT`), exact positional phrase matching, Levenshtein fuzzy expansion, metadata filtering, snippet highlighting, and atomic JSON snapshots.
